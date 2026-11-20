@@ -2,6 +2,8 @@
 
 Docker Compose stack for [UMH Core](https://docs.umh.app/) with batteries-included configuration.
 
+Agent rules, specialist agents and guides: [AGENTS.md](AGENTS.md). Recommended MCP servers are in `.mcp.json`.
+
 ## Stack Architecture
 
 **Official UMH:** UMH Core (latest), TimescaleDB 2.24.0-pg17, Grafana 12.3.0

@@ -13,7 +13,7 @@ services:
   # UMH Core - Industrial Data Hub
   # ============================================================================
   umh:
-    image: management.umh.app/oci/united-manufacturing-hub/umh-core:${UMH_VERSION:-v0.44.15}
+    image: management.umh.app/oci/united-manufacturing-hub/umh-core:${UMH_VERSION:-v0.45.3}
     container_name: umh-core
     restart: unless-stopped
     volumes:

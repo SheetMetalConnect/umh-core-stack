@@ -1,0 +1,49 @@
+# UMH Core Starter Kit
+
+> Docker Compose stack for UMH Core (United Manufacturing Hub): a Unified Namespace with TimescaleDB historian, Grafana, HiveMQ CE, Node-RED, Portainer and NGINX. One command to run your own UNS, for factories and learners. Includes specialist AI agents, agent guides and recommended MCP servers.
+
+UMH Core runs everything from one file, `/data/config.yaml`, and applies valid edits within seconds, so the stack can be managed over SSH without the web interface. Never append a second top-level `dataFlow:` key; deploy as a whole-config replace with a backup.
+
+## Start here
+
+- [README](README.md): quick start, services, ports
+- [AGENTS.md](AGENTS.md): rules for AI agents, repo map, the `umh` CLI
+- [CLAUDE.md](CLAUDE.md): stack map, database, conventions
+
+## Agent guides
+
+- [Updating UMH Core over SSH](docs/agents/ssh-config-updates.md): edit config.yaml without the Management Console
+- [Config integrity](docs/agents/config-integrity.md): safe deploys, the gate, runtime proof, recovery
+- [Upgrading UMH Core](docs/agents/upgrading.md): version pin and what can break
+- [UNS wiring model](docs/agents/uns-wiring-model.md): producer to historian, and how messages break
+- [Bloblang](docs/agents/bloblang.md): mappings, contracts, time handling, tests
+- [Historian](docs/agents/historian.md): TimescaleDB reads, grants, gotchas
+- [Dashboard craft](docs/agents/dashboard-craft.md): editing provisioned Grafana dashboards
+- [Node-RED lanes](docs/agents/nodered.md): one tab per lane
+- [Verify before diagnose](docs/agents/verify-before-diagnose.md): evidence discipline
+- [MCP servers](docs/agents/mcp.md): UMH docs and Redpanda docs
+
+## Specialist agents
+
+- [umh-operator](.claude/agents/umh-operator.md): find the first failing hop, read-only
+- [umh-flow](.claude/agents/umh-flow.md): dataflows, protocol converters, Bloblang
+- [umh-historian](.claude/agents/umh-historian.md): TimescaleDB data, grants, migrations
+- [umh-grafana](.claude/agents/umh-grafana.md): dashboards and panel queries
+- [umh-nodered](.claude/agents/umh-nodered.md): Node-RED integration lanes
+
+## Docs
+
+- [Data modeling](docs/data-modeling.md)
+- [Historian](docs/historian.md)
+- [Integration patterns](docs/integration-patterns.md)
+- [Networking](docs/networking.md)
+- [Operations](docs/operations.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [Example flows](examples/databridges/README.md)
+
+## External
+
+- [UMH documentation](https://docs.umh.app/)
+- [UMH docs MCP](https://docs.umh.app/~gitbook/mcp)
+- [Redpanda Connect and Bloblang](https://docs.redpanda.com/redpanda-connect/)
+- [Redpanda docs MCP](https://docs.redpanda.com/mcp)

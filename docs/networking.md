@@ -213,23 +213,22 @@ The file is located at `nginx.conf` in the repo root and mounted to
 `/etc/nginx/conf.d/default.conf` in the container. If you add TLS
 certificates, mount them at `./certs` and update the HTTPS server block.
 
-### SSL/TLS Termination
+### Corporate TLS-intercepting proxy
 
-When NGINX handles SSL/TLS termination (HTTPS), umh needs to accept forwarded requests from the proxy. Add this environment variable to umh:
+NGINX terminating HTTPS for Grafana or Node-RED needs no UMH Core setting.
+
+If a corporate proxy intercepts outbound TLS, UMH Core must trust the corporate CA to reach the Management Console. `ALLOW_INSECURE_TLS` has had no effect since v0.44.42. Mount the CA (PEM, readable by uid 1000) and extend the certificate path:
 
 ```yaml
 services:
   umh:
+    volumes:
+      - ./certs/corporate-ca:/certs:ro
     environment:
-      - ALLOW_INSECURE_TLS=true
+      - SSL_CERT_DIR=/etc/ssl/certs:/certs
 ```
 
-This tells umh to trust the `X-Forwarded-Proto` header from NGINX, allowing it to properly handle requests that were originally HTTPS but arrive as HTTP after proxy termination.
-
-**When to use:**
-- NGINX terminates SSL (listens on 443 with certificates)
-- Requests are forwarded to umh over HTTP internally
-- You need umh to recognize the original protocol was HTTPS
+Recreate the container (`docker compose up -d umh`); a plain restart does not apply new mounts. Full procedure: [Instance stays offline behind a corporate firewall](https://docs.umh.app/usage/instances/communicator/instance-offline-behind-corporate-firewall).
 
 ## MQTT Architecture
 

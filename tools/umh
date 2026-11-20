@@ -1,0 +1,623 @@
+#!/usr/bin/env bash
+# umh — CLI for AI agents to operate UMH Core
+# All output is JSON to stdout. Errors to stderr. No interactive prompts.
+# Dependencies: docker, jq, python3+pyyaml. Optional: nmap (for scan).
+#
+# Supports both docker-compose and standalone container deployments.
+set -euo pipefail
+
+UMH_CONTAINER="${UMH_CONTAINER:-umh-core}"
+TSDB_CONTAINER="${TSDB_CONTAINER:-timescaledb}"
+COMPOSE_DIR="${UMH_COMPOSE_DIR:-$(pwd)}"
+DB_NAME="${POSTGRES_DB:-umh}"
+DB_USER="${POSTGRES_USER:-postgres}"
+GF_URL="${GRAFANA_URL:-http://localhost:3000}"
+GF_USER="${GF_ADMIN_USER:-admin}"
+GF_PASS="${GF_ADMIN_PASSWORD:-changeme}"
+
+# Map port number to industrial protocol name
+port_to_proto() {
+  case "$1" in
+    4840|4841|4842|4843) echo "opcua";;
+    502)   echo "modbus";;
+    102)   echo "s7comm";;
+    44818) echo "ethernetip";;
+    48898) echo "beckhoff_ads";;
+    1883)  echo "mqtt";;
+    8883)  echo "mqtt_tls";;
+    80)    echo "http";;
+    443)   echo "https";;
+    *)     echo "unknown";;
+  esac
+}
+die()  { echo "{\"error\":\"$*\"}" >&2; exit 1; }
+json() { jq -n "$@"; }
+
+require_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "$1 is required but not installed"
+}
+
+require_cmd docker
+require_cmd jq
+require_cmd python3
+
+# Deployment mode detection
+# Returns "compose" if docker-compose.yaml found, "standalone" otherwise
+detect_mode() {
+  if [[ -f "$COMPOSE_DIR/docker-compose.yaml" ]] || [[ -f "$COMPOSE_DIR/docker-compose.yml" ]]; then
+    echo "compose"
+  else
+    echo "standalone"
+  fi
+}
+
+# Run docker compose from the project dir (compose mode only)
+dc() {
+  local compose_file="$COMPOSE_DIR/docker-compose.yaml"
+  [[ -f "$compose_file" ]] || compose_file="$COMPOSE_DIR/docker-compose.yml"
+  [[ -f "$compose_file" ]] || die "No docker-compose.yaml found in $COMPOSE_DIR"
+  docker compose -f "$compose_file" "$@"
+}
+
+# Read raw config.yaml from UMH container
+read_config_raw() {
+  docker exec "$UMH_CONTAINER" cat /data/config.yaml 2>/dev/null || die "Cannot read config.yaml from $UMH_CONTAINER"
+}
+
+# Read config.yaml as JSON (for read-only operations like flow ls, config show)
+# WARNING: Do NOT write this back — YAML round-trip destroys Go template syntax
+read_config_json() {
+  read_config_raw | python3 -c "import sys,json,yaml; print(json.dumps(yaml.safe_load(sys.stdin),default=str))"
+}
+
+# Run psql in TimescaleDB container (supports TSDB_CONTAINER == UMH_CONTAINER for all-in-one)
+run_psql() {
+  docker exec "$TSDB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -t -A "$@"
+}
+
+# umh status
+cmd_status() {
+  local mode
+  mode=$(detect_mode)
+
+  if [[ "$mode" == "compose" ]]; then
+    local services
+    services=$(dc ps --format json 2>/dev/null) || die "Cannot reach Docker Compose"
+    echo "$services" | jq -s '[.[] | {
+      name: .Name,
+      service: .Service,
+      status: .State,
+      health: .Health,
+      healthy: (if .Health == "healthy" then true elif .Health == "" and .State == "running" then null else false end),
+      ports: .Publishers
+    }]'
+  else
+    # Standalone mode: query docker directly for UMH-related containers
+    docker ps --format json --filter "name=$UMH_CONTAINER" --filter "name=$TSDB_CONTAINER" 2>/dev/null | jq -s '[.[] | {
+      name: .Names,
+      image: .Image,
+      status: .State,
+      health: (.Status | capture("\\((?<h>[^)]+)\\)") // {h: ""} | .h),
+      ports: .Ports
+    }]' || die "Cannot query Docker"
+  fi
+}
+
+# umh flow ls
+cmd_flow_ls() {
+  local cfg
+  cfg=$(read_config_json) || exit 1
+  echo "$cfg" | python3 -c "
+import sys, json
+cfg = json.load(sys.stdin)
+flows = []
+for section in ['dataFlow', 'protocolConverter']:
+    items = cfg.get(section, []) or []
+    if isinstance(items, list):
+        for f in items:
+            flows.append({'name': f.get('name',''), 'type': section, 'state': f.get('desiredState', 'active')})
+    elif isinstance(items, dict):
+        for name, f in items.items():
+            if isinstance(f, dict):
+                flows.append({'name': name, 'type': section, 'state': f.get('desiredState', 'active')})
+# Also check templates section
+templates = cfg.get('templates', {}) or {}
+for section in ['protocolConverter', 'dataFlow']:
+    items = templates.get(section, {}) or {}
+    if isinstance(items, dict):
+        for name, f in items.items():
+            flows.append({'name': name, 'type': 'template:' + section, 'state': 'template'})
+print(json.dumps(flows))
+" || die "Failed to parse config"
+}
+
+# umh flow get <name>
+cmd_flow_get() {
+  local name="${1:?flow name required}"
+  local cfg
+  cfg=$(read_config_json) || exit 1
+  echo "$cfg" | python3 -c "
+import sys, json
+name = '$name'
+cfg = json.load(sys.stdin)
+for section in ['dataFlow', 'protocolConverter']:
+    items = cfg.get(section, []) or []
+    if isinstance(items, list):
+        for f in items:
+            if f.get('name') == name:
+                print(json.dumps(f, default=str)); sys.exit(0)
+    elif isinstance(items, dict) and name in items:
+        print(json.dumps(items[name], default=str)); sys.exit(0)
+templates = cfg.get('templates', {}) or {}
+for section in ['protocolConverter', 'dataFlow']:
+    items = templates.get(section, {}) or {}
+    if isinstance(items, dict) and name in items:
+        print(json.dumps(items[name], default=str)); sys.exit(0)
+print(json.dumps({'error': 'flow not found: ' + name})); sys.exit(1)
+" || die "Flow '$name' not found"
+}
+
+# umh topic ls [--filter <pattern>] [--last N] [--timeout S]
+cmd_topic_ls() {
+  local filter=""
+  local last=100
+  local timeout=10
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --filter)  filter="$2"; shift 2;;
+      --last)    last="$2"; shift 2;;
+      --timeout) timeout="$2"; shift 2;;
+      *) shift;;
+    esac
+  done
+
+  # Consume recent messages from Redpanda via rpk, extract unique UNS topics
+  local raw
+  raw=$(timeout "${timeout}s" docker exec "$UMH_CONTAINER" rpk topic consume umh.messages \
+    -o "-$last" --num "$last" --format json 2>/dev/null) || {
+    # If timeout or error, return what we have or empty
+    if [[ $? -eq 124 ]]; then
+      echo '{"warning":"topic consume timed out after '"$timeout"'s — broker may have no messages","topics":[]}'
+      return
+    fi
+    die "Cannot read UNS topics from Redpanda"
+  }
+
+  # Parse: extract umh_topic header + value from each message, deduplicate by topic
+  echo "$raw" | jq -s --arg f "$filter" '
+    [.[] | {
+      topic: (.headers[]? | select(.key == "umh_topic") | .value),
+      value: (.value | try fromjson catch .),
+      key: .key
+    }] |
+    if $f != "" then [.[] | select(.topic | test($f))] else . end |
+    group_by(.topic) | map(last) |
+    sort_by(.topic)
+  '
+}
+
+# umh topic get <topic>
+cmd_topic_get() {
+  local topic="${1:?topic name required}"
+  local timeout="${2:-10}"
+
+  # Consume recent messages and find matching topic
+  local raw
+  raw=$(timeout "${timeout}s" docker exec "$UMH_CONTAINER" rpk topic consume umh.messages \
+    -o "-200" --num 200 --format json 2>/dev/null) || {
+    if [[ $? -eq 124 ]]; then
+      echo '{"warning":"topic consume timed out","topic":"'"$topic"'"}'
+      return
+    fi
+    die "Cannot read UNS topics from Redpanda"
+  }
+
+  echo "$raw" | jq -s --arg t "$topic" '
+    [.[] | {
+      topic: (.headers[]? | select(.key == "umh_topic") | .value),
+      value: (.value | try fromjson catch .),
+      key: .key
+    }] |
+    [.[] | select(.topic == $t)] | last
+  '
+}
+
+# umh db query "<sql>"
+cmd_db_query() {
+  local sql="${1:?SQL query required}"
+  local result
+  result=$(run_psql -c "COPY ($sql) TO STDOUT WITH (FORMAT csv, HEADER true)" 2>&1) || {
+    # Fallback for non-COPY-compatible queries (DDL, etc)
+    result=$(run_psql -c "$sql" 2>&1) || die "SQL error: $result"
+    echo "$result"
+    return
+  }
+  # Convert CSV to JSON
+  echo "$result" | jq -Rsn '
+    [inputs] | join("") | split("\n") | map(select(length > 0)) |
+    if length == 0 then [] else
+      (.[0] | split(",")) as $headers |
+      .[1:] | map(
+        split(",") | to_entries | map({key: $headers[.key], value: .value}) | from_entries
+      )
+    end
+  '
+}
+
+# umh db tables
+cmd_db_tables() {
+  run_psql -c "
+    SELECT json_agg(t) FROM (
+      SELECT schemaname AS schema, tablename AS table,
+        CASE WHEN EXISTS (
+          SELECT 1 FROM timescaledb_information.hypertables h
+          WHERE h.hypertable_schema = t.schemaname AND h.hypertable_name = t.tablename
+        ) THEN 'hypertable' ELSE 'table' END AS type
+      FROM pg_tables t
+      WHERE schemaname = 'public'
+      ORDER BY tablename
+    ) t;
+  " 2>/dev/null | jq '.' || die "Failed to list tables"
+}
+
+# umh db schema <table>
+cmd_db_schema() {
+  local table="${1:?table name required}"
+  run_psql -c "
+    SELECT json_agg(t) FROM (
+      SELECT column_name AS column, data_type AS type,
+        (is_nullable = 'YES') AS nullable,
+        column_default AS default_value
+      FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = '$table'
+      ORDER BY ordinal_position
+    ) t;
+  " 2>/dev/null | jq '.' || die "Failed to get schema for '$table'"
+}
+
+# umh config show
+cmd_config_show() {
+  read_config_json
+}
+
+# umh config get <path>
+cmd_config_get() {
+  local path="${1:?YAML path required}"
+  local cfg
+  cfg=$(read_config_json) || exit 1
+
+  echo "$cfg" | python3 -c "
+import sys, json
+path = '$path'.split('.')
+cfg = json.load(sys.stdin)
+val = cfg
+for key in path:
+    if isinstance(val, dict) and key in val:
+        val = val[key]
+    elif isinstance(val, list):
+        try: val = val[int(key)]
+        except (ValueError, IndexError):
+            print(json.dumps({'error': 'path not found: $path'})); sys.exit(1)
+    else:
+        print(json.dumps({'error': 'path not found: $path'})); sys.exit(1)
+print(json.dumps(val, default=str))
+" || die "Failed to get config path '$path'"
+}
+
+# umh scan <ip-or-range> [--probe]
+cmd_scan() {
+  local target="${1:?IP or range required}"
+  shift
+  local probe=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --probe) probe=true; shift;;
+      *) shift;;
+    esac
+  done
+
+  # Known industrial ports
+  local ports="80,102,443,502,1883,4840,4841,4842,4843,8883,44818,48898"
+
+  local scan_results="[]"
+
+  if command -v nmap >/dev/null 2>&1; then
+    # nmap scan
+    local nmap_out
+    nmap_out=$(nmap -sT -p "$ports" --open -oG - "$target" 2>/dev/null) || die "nmap scan failed"
+
+    local tmpfile
+    tmpfile=$(mktemp)
+    echo "$nmap_out" | awk '/Ports:/{print}' | while IFS= read -r line; do
+      local ip
+      ip=$(echo "$line" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+      # Extract open ports: format is "port/open/tcp//service///"
+      echo "$line" | grep -oE '[0-9]+/open' | while IFS='/' read -r port _; do
+        local proto
+        proto=$(port_to_proto "$port")
+        jq -n --arg ip "$ip" --arg port "$port" --arg proto "$proto" \
+          '{ip:$ip, port:($port|tonumber), protocol:$proto, state:"open"}'
+      done
+    done > "$tmpfile"
+    if [[ -s "$tmpfile" ]]; then
+      scan_results=$(jq -s '.' "$tmpfile")
+    fi
+    rm -f "$tmpfile"
+  else
+    # Bash /dev/tcp fallback (single IPs only)
+    local tmpfile
+    tmpfile=$(mktemp)
+    for port in ${ports//,/ }; do
+      if (echo >/dev/tcp/"$target"/"$port") 2>/dev/null; then
+        local proto
+        proto=$(port_to_proto "$port")
+        jq -n --arg ip "$target" --arg port "$port" --arg proto "$proto" \
+          '{ip:$ip, port:($port|tonumber), protocol:$proto, state:"open"}' >> "$tmpfile"
+      fi
+    done
+    if [[ -s "$tmpfile" ]]; then
+      scan_results=$(jq -s '.' "$tmpfile")
+    fi
+    rm -f "$tmpfile"
+  fi
+
+  # Build output
+  local scan_method="tcp_fallback"
+  command -v nmap >/dev/null 2>&1 && scan_method="nmap"
+  local output
+  output=$(jq -n --arg target "$target" --argjson protocols "$scan_results" --arg method "$scan_method" \
+    '{target:$target, protocols:$protocols, scan_method:$method}')
+
+  # Generate suggested config for first detected protocol
+  if [[ "$probe" == "true" ]]; then
+    local first_proto
+    first_proto=$(echo "$scan_results" | jq -r '.[0].protocol // empty' 2>/dev/null)
+    local first_port
+    first_port=$(echo "$scan_results" | jq -r '.[0].port // empty' 2>/dev/null)
+
+    if [[ -n "$first_proto" ]]; then
+      local suggestion
+      case "$first_proto" in
+        opcua)
+          suggestion=$(jq -n --arg ip "$target" --arg port "$first_port" '{
+            protocolConverter: {name: "device-opcua", input: "opcua", variables: {ENDPOINT: ("opc.tcp://"+$ip+":"+$port)}}
+          }');;
+        modbus)
+          suggestion=$(jq -n --arg ip "$target" --arg port "$first_port" '{
+            protocolConverter: {name: "device-modbus", input: "modbus", variables: {IP: $ip, PORT: $port}}
+          }');;
+        s7comm)
+          suggestion=$(jq -n --arg ip "$target" --arg port "$first_port" '{
+            protocolConverter: {name: "device-s7", input: "s7comm", variables: {IP: $ip, PORT: $port}}
+          }');;
+        mqtt)
+          suggestion=$(jq -n --arg ip "$target" --arg port "$first_port" '{
+            protocolConverter: {name: "device-mqtt", input: "mqtt", variables: {BROKER: ("tcp://"+$ip+":"+$port)}}
+          }');;
+        *)
+          suggestion='null';;
+      esac
+      output=$(echo "$output" | jq --argjson s "$suggestion" '. + {suggested_config: $s}')
+    fi
+  fi
+
+  echo "$output"
+}
+
+# umh docs <query>
+cmd_docs() {
+  local query="${1:?search query required}"
+
+  # Try Gitbook search API (docs.umh.app uses Gitbook)
+  local result
+  result=$(curl -sf "https://api.gitbook.com/v1/spaces/-search" \
+    --data-urlencode "query=$query" 2>/dev/null) || true
+
+  # If Gitbook API fails, output a hint for the agent to use MCP tools
+  if [[ -z "$result" || "$result" == "null" ]]; then
+    jq -n --arg q "$query" '{
+      query: $q,
+      hint: "CLI search unavailable. Use MCP tools: mcp__umh-docs__searchDocumentation for UMH docs, mcp__redpanda__ask_redpanda_question for Benthos/bloblang.",
+      trusted_sources: ["docs.umh.app", "docs.redpanda.com/redpanda-connect"]
+    }'
+    return
+  fi
+
+  echo "$result" | jq '[.items[]? | {title: .title, url: .url, snippet: .snippet}]' 2>/dev/null || \
+    echo "$result"
+}
+
+# umh logs [service] [--tail N]
+cmd_logs() {
+  local service=""
+  local tail=50
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --tail) tail="$2"; shift 2;;
+      *) service="$1"; shift;;
+    esac
+  done
+
+  local mode
+  mode=$(detect_mode)
+
+  local lines
+  if [[ "$mode" == "compose" ]]; then
+    if [[ -n "$service" ]]; then
+      lines=$(dc logs --no-color --tail "$tail" "$service" 2>&1) || die "Cannot get logs for $service"
+    else
+      lines=$(dc logs --no-color --tail "$tail" 2>&1) || die "Cannot get logs"
+    fi
+  else
+    # Standalone mode: use docker logs directly
+    local container="${service:-$UMH_CONTAINER}"
+    lines=$(docker logs --tail "$tail" "$container" 2>&1) || die "Cannot get logs for $container"
+  fi
+
+  # Output as JSON array of lines
+  echo "$lines" | jq -Rsn '[inputs] | join("") | split("\n") | map(select(length > 0))'
+}
+
+# umh restart [service]
+cmd_restart() {
+  local service="${1:-}"
+  local mode
+  mode=$(detect_mode)
+
+  if [[ "$mode" == "compose" ]]; then
+    if [[ -n "$service" ]]; then
+      dc restart "$service" >/dev/null 2>&1 || die "Failed to restart $service"
+    else
+      dc restart >/dev/null 2>&1 || die "Failed to restart services"
+    fi
+  else
+    # Standalone mode: restart container directly
+    local container="${service:-$UMH_CONTAINER}"
+    docker restart "$container" >/dev/null 2>&1 || die "Failed to restart $container"
+  fi
+  # Return fresh status
+  cmd_status
+}
+
+# umh grafana health
+cmd_grafana_health() {
+  curl -sf "$GF_URL/api/health" 2>/dev/null | jq '.' || die "Grafana not reachable at $GF_URL"
+}
+
+# umh grafana datasources
+cmd_grafana_datasources() {
+  curl -sf -u "$GF_USER:$GF_PASS" "$GF_URL/api/datasources" 2>/dev/null | \
+    jq '[.[] | {id, uid, name, type, url, database, isDefault}]' || die "Cannot list datasources"
+}
+
+# umh grafana ds-test [uid]
+cmd_grafana_ds_test() {
+  local uid="${1:-umh-timescaledb}"
+  local ds_id
+  ds_id=$(curl -sf -u "$GF_USER:$GF_PASS" "$GF_URL/api/datasources/uid/$uid" 2>/dev/null | jq '.id') || die "Datasource '$uid' not found"
+  curl -sf -u "$GF_USER:$GF_PASS" -X POST "$GF_URL/api/datasources/$ds_id/health" 2>/dev/null | jq '.' || die "Datasource health check failed"
+}
+
+# umh grafana dashboards
+cmd_grafana_dashboards() {
+  curl -sf -u "$GF_USER:$GF_PASS" "$GF_URL/api/search?type=dash-db" 2>/dev/null | \
+    jq '[.[] | {uid, title, url, tags}]' || die "Cannot list dashboards"
+}
+
+# umh grafana dashboard-get <uid>
+cmd_grafana_dashboard_get() {
+  local uid="${1:?dashboard UID required}"
+  curl -sf -u "$GF_USER:$GF_PASS" "$GF_URL/api/dashboards/uid/$uid" 2>/dev/null | jq '.' || die "Dashboard '$uid' not found"
+}
+
+# umh grafana dashboard-export <uid> <file>
+cmd_grafana_dashboard_export() {
+  local uid="${1:?dashboard UID required}"
+  local file="${2:?output file required}"
+  curl -sf -u "$GF_USER:$GF_PASS" "$GF_URL/api/dashboards/uid/$uid" 2>/dev/null | \
+    jq '.dashboard | .id = null' > "$file" || die "Cannot export dashboard '$uid'"
+  echo "{\"ok\":true,\"exported\":\"$uid\",\"file\":\"$file\"}"
+}
+
+# umh grafana dashboard-import <file>
+cmd_grafana_dashboard_import() {
+  local file="${1:?JSON file required}"
+  [[ -f "$file" ]] || die "File not found: $file"
+  local payload
+  payload=$(jq -n --argjson dashboard "$(cat "$file")" '{dashboard: $dashboard, overwrite: true}')
+  curl -sf -u "$GF_USER:$GF_PASS" -X POST -H "Content-Type: application/json" \
+    -d "$payload" "$GF_URL/api/dashboards/db" 2>/dev/null | jq '.' || die "Cannot import dashboard"
+}
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: umh <command> [args]
+
+Commands:
+  status                        Service health (JSON)
+  flow ls                       List all flows
+  flow get <name>               Get flow config
+  topic ls [--filter <regex>]   List UNS topics
+       [--timeout S]            Timeout (default 10s)
+  topic get <topic>             Get single topic value
+  db query "<sql>"              Run SQL, return JSON
+  db tables                     List tables
+  db schema <table>             Show table columns
+  config show                   Full config.yaml as JSON
+  config get <path>             Get config value by path
+  grafana health                Grafana health check
+  grafana datasources           List datasources
+  grafana ds-test [uid]         Test datasource connectivity
+  grafana dashboards            List all dashboards
+  grafana dashboard-get <uid>   Get dashboard JSON
+  grafana dashboard-export <uid> <file>   Export dashboard
+  grafana dashboard-import <file>         Import dashboard
+  scan <ip> [--probe]           Scan for industrial protocols
+  docs <query>                  Search UMH/Benthos docs
+  logs [service] [--tail N]     View logs
+  restart [service]             Restart service(s)
+EOF
+  exit 1
+}
+
+[[ $# -lt 1 ]] && usage
+
+cmd="$1"; shift
+
+case "$cmd" in
+  status)   cmd_status "$@";;
+  flow)
+    [[ $# -lt 1 ]] && die "flow subcommand required: ls|get"
+    sub="$1"; shift
+    case "$sub" in
+      ls)      cmd_flow_ls "$@";;
+      get)     cmd_flow_get "$@";;
+      add|rm|enable|disable)
+        die "Live flow editing is retired. Follow the safe deploy procedure in docs/agents/config-integrity.md.";;
+      *)       die "Unknown flow subcommand: $sub";;
+    esac;;
+  topic)
+    [[ $# -lt 1 ]] && die "topic subcommand required: ls|get"
+    sub="$1"; shift
+    case "$sub" in
+      ls)  cmd_topic_ls "$@";;
+      get) cmd_topic_get "$@";;
+      *)   die "Unknown topic subcommand: $sub";;
+    esac;;
+  db)
+    [[ $# -lt 1 ]] && die "db subcommand required: query|tables|schema"
+    sub="$1"; shift
+    case "$sub" in
+      query)  cmd_db_query "$@";;
+      tables) cmd_db_tables "$@";;
+      schema) cmd_db_schema "$@";;
+      *)      die "Unknown db subcommand: $sub";;
+    esac;;
+  config)
+    [[ $# -lt 1 ]] && die "config subcommand required: show|get"
+    sub="$1"; shift
+    case "$sub" in
+      show) cmd_config_show "$@";;
+      push) die "Direct config push is retired. Follow the safe deploy procedure in docs/agents/config-integrity.md.";;
+      get)  cmd_config_get "$@";;
+      *)    die "Unknown config subcommand: $sub";;
+    esac;;
+  grafana)
+    [[ $# -lt 1 ]] && die "grafana subcommand required: health|datasources|ds-test|dashboards|dashboard-get|dashboard-export|dashboard-import"
+    sub="$1"; shift
+    case "$sub" in
+      health)           cmd_grafana_health "$@";;
+      datasources)      cmd_grafana_datasources "$@";;
+      ds-test)          cmd_grafana_ds_test "$@";;
+      dashboards)       cmd_grafana_dashboards "$@";;
+      dashboard-get)    cmd_grafana_dashboard_get "$@";;
+      dashboard-export) cmd_grafana_dashboard_export "$@";;
+      dashboard-import) cmd_grafana_dashboard_import "$@";;
+      *)                die "Unknown grafana subcommand: $sub";;
+    esac;;
+  scan)    cmd_scan "$@";;
+  docs)    cmd_docs "$@";;
+  logs)    cmd_logs "$@";;
+  restart) cmd_restart "$@";;
+  *)       die "Unknown command: $cmd";;
+esac

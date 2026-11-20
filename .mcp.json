@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "umh-docs": {
+      "type": "http",
+      "url": "https://docs.umh.app/~gitbook/mcp"
+    },
+    "redpanda": {
+      "type": "http",
+      "url": "https://docs.redpanda.com/mcp"
+    }
+  }
+}

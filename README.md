@@ -26,6 +26,28 @@ docker compose up -d
 docker compose ps
 ```
 
+Or let the setup script do it: `tools/setup.sh` checks Docker, writes `.env` with random passwords, asks for your `AUTH_TOKEN` and starts everything.
+
+### Set up with Claude Code (or any AI coding agent)
+
+Paste this into Claude Code:
+
+```text
+Set up https://github.com/SheetMetalConnect/UMH-Core-Stack on this machine. Follow the "First-time setup" section in its AGENTS.md.
+```
+
+The agent clones the repo, checks Docker, has you enter your `AUTH_TOKEN` in your own terminal, starts the stack and connects two documentation MCP servers: [UMH docs](https://docs.umh.app/~gitbook/mcp) and [Redpanda docs](https://docs.redpanda.com/mcp) for Bloblang. After that, five specialist agents are available in the repo:
+
+| Agent | Does |
+|-------|------|
+| `umh-operator` | Finds the first hop where a message stops, read-only |
+| `umh-flow` | Writes and tests dataflows, bridges and Bloblang mappings |
+| `umh-historian` | TimescaleDB queries, grants and migrations |
+| `umh-grafana` | Dashboards built on real queries |
+| `umh-nodered` | Node-RED integration lanes |
+
+UMH Core runs from one file, `/data/config.yaml`, and applies valid edits within seconds, so you or your agent can manage it over SSH without the web interface. See [docs/agents/ssh-config-updates.md](docs/agents/ssh-config-updates.md). Agent rules: [AGENTS.md](AGENTS.md). Machine-readable index: [llms.txt](llms.txt).
+
 ## What's Included
 
 | Service | Port | Purpose |
