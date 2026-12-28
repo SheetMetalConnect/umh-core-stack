@@ -164,5 +164,4 @@ The UNS is an event backbone, not a database. Publish state changes (order creat
 
 - [Data Modeling](data-modeling.md) — `_raw` vs data contracts
 - [Historian](historian.md) — TimescaleDB schema and setup
-- [Deployment Lessons](deployment-lessons.md) — DSN config, permissions
 - [Flow Templates](../examples/databridges/README.md) — ERP dedup + persistence templates

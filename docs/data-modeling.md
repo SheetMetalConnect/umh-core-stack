@@ -55,10 +55,9 @@ Start with `_raw`. Add contracts when data quality matters.
 | `examples/simulator/flows/energy-monitor.yaml` | Energy data model definition |
 | `examples/simulator/flows/energy_historian.yaml` | `_energy-monitor_v1` → TimescaleDB |
 
-The [MetalFab simulator](https://github.com/SheetMetalConnect/metalfab-uns-simulator) publishes to both `_raw` and `_energy-monitor_v1` so you can compare side by side.
+The [MetalFab simulator](https://github.com/SheetMetalConnect/uns-mqtt-simulator) publishes to both `_raw` and `_energy-monitor_v1` so you can compare side by side.
 
 ## See Also
 
 - [Historian](historian.md) — TimescaleDB schema and setup
 - [Integration Patterns](integration-patterns.md) — ERP data flows
-- [Deployment Lessons](deployment-lessons.md) — Production-tested tips

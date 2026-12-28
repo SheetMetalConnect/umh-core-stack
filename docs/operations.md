@@ -106,5 +106,4 @@ Data is preserved in named Docker volumes.
 
 - [Networking](networking.md) — Port mappings, DNS, access patterns
 - [Troubleshooting](troubleshooting.md) — Common issues and fixes
-- [Deployment Lessons](deployment-lessons.md) — Production-tested tips
 - [Historian](historian.md) — TimescaleDB setup and backup

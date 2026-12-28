@@ -50,6 +50,5 @@ docker exec timescaledb pg_dump -U postgres umh | gzip > backup-$(date +%Y%m%d).
 ## See Also
 
 - [Data Modeling](data-modeling.md) — `_raw` vs data contracts
-- [Deployment Lessons](deployment-lessons.md) — DSN config, permissions, PG migration
 - [Networking](networking.md) — Database access architecture
 - [Integration Patterns](integration-patterns.md) — ERP data persistence

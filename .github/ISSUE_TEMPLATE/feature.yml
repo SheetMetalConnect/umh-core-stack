@@ -1,0 +1,31 @@
+name: Feature
+description: New or changed code behavior.
+title: "<component>: <behavior>"
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Compose stack
+        - Example dataflows
+        - Agent kit
+        - Shared / stack
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Behavior
+      description: What the software should do, in terms of inputs and outputs.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Checkable statements, including the tests that prove them.
+      placeholder: "- [ ] ..."
+    validations:
+      required: true
