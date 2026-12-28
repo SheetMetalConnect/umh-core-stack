@@ -1,0 +1,44 @@
+name: Bug
+description: Software behaves differently from what it should.
+title: "<component>: <short observed problem>"
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected component
+      options:
+        - Compose stack
+        - Example dataflows
+        - Agent kit
+        - Shared / stack
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Component version or commit where you saw it.
+      placeholder: "1.2.3 or abc1234"
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed
+      description: What happened. Paste log lines or payloads without secrets, hosts or ports.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Steps, fixture or sample that shows it.
+    validations:
+      required: true

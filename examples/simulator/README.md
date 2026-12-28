@@ -41,4 +41,4 @@ Without step 1, data stays on HiveMQ and never reaches UMH Core.
 
 ## Source
 
-[github.com/SheetMetalConnect/metalfab-uns-simulator](https://github.com/SheetMetalConnect/metalfab-uns-simulator)
+[github.com/SheetMetalConnect/uns-mqtt-simulator](https://github.com/SheetMetalConnect/uns-mqtt-simulator)

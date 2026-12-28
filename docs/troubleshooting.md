@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Quick fixes for common issues. For production deployment lessons, see [deployment-lessons.md](deployment-lessons.md).
+Quick fixes for common issues.
 
 ## Services not starting
 
@@ -32,7 +32,7 @@ docker compose logs pgbouncer
 docker compose logs timescaledb
 ```
 
-**Common cause:** Missing `?sslmode=disable` in DSN strings. See [deployment-lessons.md](deployment-lessons.md#critical-dsn-configuration).
+**Common cause:** Missing `?sslmode=disable` in DSN strings.
 
 ## Data not appearing in TimescaleDB
 
@@ -43,11 +43,10 @@ docker compose logs timescaledb
 
 ## Memory pressure (Redpanda timeouts after ~30 min)
 
-On 16GB servers, reduce Redpanda memory to 1.5GB and TimescaleDB `shared_buffers` to 2GB. Keep 25%+ RAM free. See [deployment-lessons.md](deployment-lessons.md#critical-max_in_flight-limits).
+On 16GB servers, reduce Redpanda memory to 1.5GB and TimescaleDB `shared_buffers` to 2GB. Keep 25%+ RAM free.
 
 ## See Also
 
 - [Operations](operations.md) — Common commands
 - [Networking](networking.md) — Port mappings and health checks
 - [Historian](historian.md) — Database configuration
-- [Deployment Lessons](deployment-lessons.md) — Production-tested fixes
